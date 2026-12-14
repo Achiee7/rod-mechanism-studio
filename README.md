@@ -4,12 +4,16 @@
 
 Draw a planar linkage and estimate the gas spring or actuator force needed to hold it. The starter project is a 28 kg hatch with a hinge, bracket and gas spring. The layout follows [Frame Studio](https://github.com/Achiee7/frame-studio).
 
+Press **Ctrl+K** to find a tool, a project action or a component, even when the model tree is closed. Arrow keys move through the results and **Enter** runs the selected command. **Ctrl+0** fits the drawing. On a narrow screen, scroll the ribbon or use its arrows. The pin lets you collapse it between commands.
+
 1. In **Model**, pick a component in the left tree or drawing to edit its properties. Use the ribbon to add joints, rods, weighted bodies, motors, pistons and point loads. Selecting a rod or body partway along its length inserts an attachment when placing a part or load.
 2. Choose **Dimension**, pick a member or two points, then place its dimension. Hold **Shift** for the aligned length. Use the constraint tools or Ctrl-click two joints or two members to see their available constraints.
 3. Drag a box from left to right to select enclosed components, joints and loads. Drag right to left to include crossed components. Shift adds to the selection. Move a group or delete it as one undoable edit.
-4. In **Simulation**, choose **Real physics** to use the installed piston force. A heavy load can hold a piston in place or drive it backward. **Forced motion** drives through the available travel even when a piston is overloaded. Use **Reverse travel** to explore the return stroke, including from a fully extended starting position. Select a piston, its overload warning, or **Force results** to see the balance at the current pose. Use the eye menu to choose force overlays. Playback speed ranges from 0.1× to 4×, and a single step advances 1/60 s.
+4. In **Simulation**, choose **Real physics** to use the installed piston force. A heavy load can hold a piston in place or drive it backward. **Forced motion** drives through the available travel even when a piston is overloaded. Use **Reverse travel** to change direction. At a forced travel stop, **Reverse & run** starts the return stroke when the mechanism has travel available. Select a piston, its overload warning, or **Force results** to see the balance at the current pose. Use the eye menu to choose force overlays. Playback speed ranges from 0.1× to 4×, and a single step advances 1/60 s.
 5. Open **Analysis**, select a grounded drive member, and choose an angle range. Scrub the chart to preview poses and inspect signed forces, connection lengths and hand effort. **Export sweep** downloads the sampled positions and forces. Widen the angle range to see where the installed piston runs out of stroke.
 6. Select a piston in **Model** to set its compressed/extended lengths and force or invert its barrel mounting. The barrel keeps its length as the rod slides. The sizing panel checks whether the requested travel fits the modeled single-stage barrel. Stroke limits and a single-direction peak rating can be applied when the sweep supports them.
+
+In the inspector, **Tab** commits a field and moves to the next one. **Enter** commits a text or number field and **Esc** cancels the edit.
 
 ## Calculations
 
@@ -28,6 +32,8 @@ Hold-force sizing uses virtual work to estimate the force required if one piston
 ## Projects and development
 
 Edits save in the current browser. **Save project** also sets a design checkpoint accessible through **Restore saved design**. Use **Main menu → Export project** for a portable JSON copy. **Open project** accepts browser projects and workspace JSON from the Windows calculator. Older hatch examples may contain a second freely hinged rod at the spring mount. If that mount is a rigid bracket, select the mount and change its member type to **Weighted body** or open the updated example.
+
+If a draft cannot be read, the example opens with a warning and autosave leaves the unreadable data alone. Export a copy before choosing **Save project** to replace that draft. If storage is full or blocked, keep an exported JSON copy before closing the tab.
 
 The app uses native JavaScript modules and static files. For local development, serve this directory with `python -m http.server 8000 --bind 127.0.0.1` and open `http://127.0.0.1:8000/`. Run the regression suite with `npm test` using Node.js 22 or newer.
 
