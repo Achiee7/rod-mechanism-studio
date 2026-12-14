@@ -1,11 +1,11 @@
+import { formatNumber as format } from './format.js';
+
 const NS = 'http://www.w3.org/2000/svg';
 const LEFT = 49;
 const RIGHT = 383;
 const TOP = 10;
 const BOTTOM = 113;
 const STATUS = 128;
-
-const format = (n, digits = 1) => n.toLocaleString('nl-NL', {maximumFractionDigits: digits});
 
 function svgNode(name, attributes, content) {
   const node = document.createElementNS(NS, name);
@@ -73,7 +73,7 @@ export function pathChart(poses, {metric, pistonId, memberId, sampleIndex, previ
     empty.className = 'rm-note rm-chart-empty';
     empty.textContent = 'No values are available for this quantity over the sampled path.';
     figure.append(empty);
-    return figure;
+    return { figure, updateCursor() {} };
   }
 
   const units = metric === 'length' ? 'mm' : 'N';
@@ -108,20 +108,10 @@ export function pathChart(poses, {metric, pistonId, memberId, sampleIndex, previ
     chart.append(svgNode('circle', {cx: x(pose.angleDeg), cy: STATUS, r: 1.8, class: 'rm-chart-pose ' + (pose.feasible ? 'feasible' : 'blocked')}));
   }
 
-  const selected = poses[sampleIndex];
-  if (selected) {
-    const markerX = x(selected.angleDeg);
-    chart.append(svgNode('line', {x1: markerX, x2: markerX, y1: TOP, y2: STATUS + 2, class: 'rm-chart-cursor'}));
-    for (const set of series) {
-      const value = set.value(selected);
-      if (Number.isFinite(value)) chart.append(svgNode('circle', {cx: markerX, cy: y(value), r: 3.8, class: 'rm-chart-selection ' + set.tone}));
-    }
-  }
-  const previewed = previewIndex !== sampleIndex && poses[previewIndex];
-  if (previewed) {
-    const markerX = x(previewed.angleDeg);
-    chart.append(svgNode('path', {d: 'M' + markerX + ' ' + (STATUS-9) + 'v12', class: 'rm-chart-drawing'}));
-  }
+  const cursor = svgNode('line', {y1: TOP, y2: STATUS + 2, class: 'rm-chart-cursor'});
+  const markers = series.map(set => svgNode('circle', {r: 3.8, class: 'rm-chart-selection ' + set.tone}));
+  const drawing = svgNode('path', {class:'rm-chart-drawing'});
+  chart.append(cursor, ...markers, drawing);
   figure.append(chart);
   if (selectSample) {
     chart.classList.add('rm-chart-clickable');
@@ -147,12 +137,32 @@ export function pathChart(poses, {metric, pistonId, memberId, sampleIndex, previ
     key.textContent = 'Unreachable or unsolved';
     caption.append(key);
   }
-  if (previewed) {
-    const key = document.createElement('span');
-    key.className = 'rm-chart-key drawing';
-    key.textContent = 'Pose shown in drawing';
-    caption.append(key);
-  }
+  const drawingKey = document.createElement('span');
+  drawingKey.className = 'rm-chart-key drawing';
+  drawingKey.textContent = 'Pose shown in drawing';
+  caption.append(drawingKey);
   figure.append(caption);
-  return figure;
+
+  // The paths, axes, reachability marks and legend are constant for a sweep.
+  function updateCursor({ sampleIndex, previewIndex }) {
+    const selected = poses[sampleIndex];
+    const markerX = selected ? x(selected.angleDeg) : 0;
+    cursor.style.display = selected ? '' : 'none';
+    cursor.setAttribute('x1', markerX);
+    cursor.setAttribute('x2', markerX);
+    markers.forEach((marker, i) => {
+      const value = selected && series[i].value(selected);
+      marker.style.display = Number.isFinite(value) ? '' : 'none';
+      if (Number.isFinite(value)) {
+        marker.setAttribute('cx', markerX);
+        marker.setAttribute('cy', y(value));
+      }
+    });
+    const previewed = previewIndex !== sampleIndex && poses[previewIndex];
+    drawingKey.hidden = !previewed;
+    drawing.style.display = previewed ? '' : 'none';
+    if (previewed) drawing.setAttribute('d', 'M' + x(previewed.angleDeg) + ' ' + (STATUS - 9) + 'v12');
+  }
+  updateCursor({ sampleIndex, previewIndex });
+  return { figure, updateCursor };
 }

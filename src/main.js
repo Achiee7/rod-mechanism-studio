@@ -1,16 +1,17 @@
-import { createMechanism, createDemo, cloneMechanism, normalizeMechanism, nextId, solveSketch,
+import { createMechanism, createDemo, cloneMechanism, nextId, solveSketch,
   sketchDriven, splitElement, removeObject, distance, isPiston, balanceForce, currentForces, analyzePath, poseValidity, Simulation } from './mechanics.js';
 import { createCanvas } from './canvas.js';
+import { projectKey as storeKey, projectStore, restoreProject } from './project-store.js';
 import { pistonGeometry, roundedPistonLimits, roundPistonLength } from './piston-physics.js';
 import { setupStudio } from './ui.js';
-import { collections, kindName, label, lookup, renderTree, inspectorContent, updateAnalysisCursor, updateSimulationReadouts, strokeStopLabel } from './panels.js';
+import { collections, kindName, label, lookup, renderTree, inspectorContent, refreshInspector, previewPistonRanges, updateAnalysisCursor, updateSimulationReadouts, strokeStopLabel } from './panels.js';
 import { PlaybackClock, translateSelection, pathCsv } from './workspace-tools.js';
 
 const $ = selector => document.querySelector(selector);
 const forcedStopFields = new Set(['forcedMinLength','forcedMaxLength']);
 const pistonLengthFields = new Set(['minLength','maxLength',...forcedStopFields]);
 const ui = setupStudio();
-const storeKey = 'rod-mechanism-studio.project.v1';
+const storage = projectStore();
 const demoTitle = 'Hatch + gas spring';
 let design = createDemo(), name = demoTitle, sim = null, playing = false, frame = 0, lastPanel = 0;
 let mode = 'model', suspendedSim = null, speed = 1, physicsMode = 'real', selections = [];
@@ -26,44 +27,57 @@ let analysis = freshAnalysis(hatchStudy), previewModel = null, forceReport = nul
 const forceOverrides = new Map();
 const forcePolicy = {model:false, simulation:true, analysis:true};
 let pick = null, tool = 'select', page = null, relation = null, operand = null, cachedPath, menu, panelContext;
-let saveState = 'Saved in this browser', startupHint = '';
+let startupHint = '';
 const undo = [], redo = [];
 const visibility = {grid:true,snap:true,dimensions:true,constraints:true,labels:true,pointLoads:true,
   excursion:true,applied:true,members:true,pistons:true,motors:true,stops:true,reactions:true,resultants:true,assist:true};
 
-function restoreProject(raw, fallback) {
-  if (raw.format && raw.format !== 'rod-mechanism-studio') throw Error('This file is from a different application.');
-  if (raw.format && raw.version !== 1) throw Error('This project version is not supported.');
-  const model = normalizeMechanism(raw.model ?? raw);
-  return { model, name: String(raw.name || fallback || 'Untitled mechanism').slice(0,100), study:raw.study,
-    physicsMode:raw.physicsMode === 'forced' ? 'forced' : 'real' };
+function saveStatus(state, message, detail = message) {
+  const status = $('#save-state');
+  status.dataset.state = state;
+  status.textContent = message;
+  status.title = detail;
 }
+
 try {
-  const saved = localStorage.getItem(storeKey);
-  if (saved) {const p=restoreProject(JSON.parse(saved),demoTitle); design=p.model; name=p.name;analysis=freshAnalysis(p.study);physicsMode=p.physicsMode;}
+  const saved = storage.read(storeKey);
+  if (saved) {
+    design = saved.model;
+    name = saved.name;
+    analysis = freshAnalysis(saved.study);
+    physicsMode = saved.physicsMode;
+    saveStatus('saved', 'Saved in this browser');
+  }
 } catch {
-  saveState = 'Local project unavailable';
-  startupHint = 'The saved project could not be opened. The hatch example is displayed.';
+  startupHint = 'Local project unavailable. Showing the example. Export a copy or use Save to replace the draft.';
+  saveStatus('error', 'Draft unavailable', startupHint);
 }
 const studySettings = () => ({driverId:analysis.driverId,pistonId:analysis.pistonId,minAngle:analysis.minAngle,maxAngle:analysis.maxAngle});
 const snapshot = () => ({name, model:cloneMechanism(design),study:studySettings(),physicsMode});
 const envelope = () => ({format:'rod-mechanism-studio',version:1,name,model:design,study:studySettings(),physicsMode});
 let checkpoint = snapshot();
 try {
-  const savedCheckpoint = localStorage.getItem(storeKey + '.checkpoint');
-  if (savedCheckpoint) checkpoint = restoreProject(JSON.parse(savedCheckpoint));
+  checkpoint = storage.read(storeKey + '.checkpoint') ?? checkpoint;
+} catch {
+  startupHint ||= 'The saved checkpoint was unreadable. Restore will use the current design until you save.';
+  saveStatus('error', 'Checkpoint unavailable', startupHint);
+}
+try {
   const storedSpeed = Number(localStorage.getItem(storeKey + '.speed'));
   if ([0.1,0.25,0.5,1,2,4].includes(storedSpeed)) speed = storedSpeed;
-} catch { /* The current design remains available in memory. */ }
-function checkpointDesign() {
+} catch { /* Playback is independent of draft storage. */ }
+
+function checkpointDesign(explicit = false) {
   checkpoint = snapshot();
-  try { localStorage.setItem(storeKey + '.checkpoint', JSON.stringify(checkpoint)); }
-  catch { /* The in-session checkpoint remains usable. */ }
+  const saved = storage.write(storeKey + '.checkpoint', checkpoint, explicit);
+  if (!saved) saveStatus('error', 'Checkpoint in memory', 'Export a copy before closing this tab.');
+  return saved;
 }
-function save() {
-  try { localStorage.setItem(storeKey,JSON.stringify(envelope())); saveState='Saved in this browser'; }
-  catch { saveState='Local save unavailable · export a copy'; }
-  $('#save-state').textContent=saveState;
+function save(explicit = false) {
+  const saved = storage.write(storeKey, envelope(), explicit);
+  if (saved) saveStatus('saved', 'Saved in this browser');
+  else saveStatus('error', 'Save unavailable', 'Export your project before closing this tab.');
+  return saved;
 }
 const current = () => mode === 'analysis' && previewModel ? previewModel : sim?.model ?? design;
 const findJoint = (model,id) => lookup(model,{type:'joint',id});
@@ -90,7 +104,15 @@ function update(edit, message, {opening=false}={}) {
   try {
     edit();
     if(!opening) checkEditedMounts(before.model,design);
-    remember(before); invalidateDesign(); save(); render(); hint(message || defaultHint());
+    remember(before);
+    invalidateDesign();
+    const saved = save();
+    if (opening) {
+      if (saved) checkpointDesign();
+      else checkpoint = snapshot();
+    }
+    render();
+    hint(saved ? message || defaultHint() : 'Local save unavailable. Export a copy before closing.');
   } catch(err) {design=before.model;name=before.name;pick=oldPick;selections=oldSelections;invalidateDesign();render();hint(err.message);}
 }
 function checkEditedMounts(before,after) {
@@ -275,7 +297,10 @@ function renderPanel() {
   const context=JSON.stringify([mode,page,pick?.type,pick?.id]);
   const disclosures=panelContext===context ? [...panel.querySelectorAll('details')].map(detail=>detail.open) : [];
   const data=inspectorContent(panelInputs());
-  ui.setPanel(data.title);panel.replaceChildren(...data.blocks);
+  ui.setPanel(data.title);
+  if (panelContext===context && (page==='properties' || page==='motion')) {
+    refreshInspector(panel,data.blocks);
+  } else panel.replaceChildren(...data.blocks);
   panelContext=context;
   panel.querySelectorAll('details').forEach((detail,i)=>{if(i<disclosures.length) detail.open=disclosures[i];});
   if(sim && !sim.validity.valid) {
@@ -317,6 +342,14 @@ function forcedReversalStatus() {
   const directions=new Set(reversal.commands.map(({mode})=>mode==='push'?'Push / extend':'Pull / retract'));
   return reason+' · '+[...directions].join(' and ');
 }
+function canReverseFromStop() {
+  return !playing && sim?.validity.valid && physicsMode==='forced' && sim.pistons.length>0 &&
+    sim.pistons.every(({element})=>element.driveState==='stroke-stop') &&
+    sim.pistons.some(({element})=>{
+      const stroke=sim.validity.pistons[element.id];
+      return stroke?.atStop!=='both' && stroke?.forcedStop!=='both';
+    });
+}
 function simulationHint() {
   if(!sim.motionMessage) {
     const reversal=forcedReversalStatus();
@@ -330,14 +363,13 @@ function simulationHint() {
     })) {
       return sim.motionMessage+' Check the installed stroke and modeled stops in Model.';
     }
-    if(!playing && sim.pistons.every(({element})=>element.driveState==='stroke-stop')) {
-      return sim.motionMessage+' Choose Reverse travel, then Run.';
-    }
+    if(canReverseFromStop()) return sim.motionMessage+' Choose Reverse & run to move back.';
   }
   return sim.motionMessage;
 }
 function updateStatus() {
   updatePistonAlert();
+  $('[data-action="reverse-run"]').hidden=!canReverseFromStop();
   if(mode==='analysis') {
     const path=travel(), pose=path.poses[analysis.previewIndex],cursor=path.poses[analysis.sampleIndex];
     $('#model-status').textContent=cursor && !cursor.feasible ? 'Unreachable sample · drawing at '+(pose ? pose.angleDeg.toFixed(1)+'°':'design pose') :
@@ -352,7 +384,7 @@ function updateStatus() {
 function render() {
   const m=current();
   ui.setMode(mode);
-  $('#project-name').value=name; $('#project-name').disabled=mode!=='model'; $('#save-state').textContent=saveState;
+  $('#project-name').value=name; $('#project-name').disabled=mode!=='model';
   ui.setTool(tool,relation);
   for(const b of document.querySelectorAll('[data-action="undo"]')) b.disabled=mode!=='model'||!undo.length;
   for(const b of document.querySelectorAll('[data-action="redo"]')) b.disabled=mode!=='model'||!redo.length;
@@ -419,7 +451,7 @@ function replaceProject(p) {
     design=p.model;name=p.name;setSelection([]);page=null;tool='select';relation=null;operand=null;
     analysis=freshAnalysis(p.study);physicsMode=p.physicsMode==='forced'?'forced':'real';forceOverrides.clear();
   },'Project opened.',{opening:true});
-  checkpointDesign();drawing.fit();
+  drawing.fit();
 }
 function history(back) {
   if(mode!=='model') return;
@@ -556,11 +588,26 @@ function analysisChange(input, continuous=false) {
   if(mode!=='analysis')return;
   const key=input.dataset.analysis;
   if(key==='sampleIndex'){
-    samplePose(Number(input.value));
-    if(continuous) {
-      renderDrawing();updateStatus();updateAnalysisCursor($('#inspector'),panelInputs());
-      return;
+    const index=Number(input.value);
+    const panel=$('#inspector');
+    if (index!==analysis.sampleIndex) {
+      samplePose(index);
+      renderDrawing();
+      updateStatus();
+      updateAnalysisCursor(panel,panelInputs());
     }
+    if (!continuous) {
+      // Preserve the live slider and chart across keyboard steps and clicks.
+      const inputs=panelInputs();
+      inputs.analysis.keepControls=true;
+      const details=Array.from(panel.querySelectorAll('details'),d=>d.open);
+      const {blocks}=inspectorContent(inputs);
+      const controls=panel.firstElementChild;
+      while (controls.nextSibling) controls.nextSibling.remove();
+      panel.append(...blocks);
+      panel.querySelectorAll('details').forEach((d,i)=>{if(i<details.length)d.open=details[i];});
+    }
+    return;
   } else if(key==='minAngle'||key==='maxAngle') {
     const value=input.valueAsNumber;
     if(!input.checkValidity() || !Number.isFinite(value) || (key==='minAngle'?value>=analysis.maxAngle:value<=analysis.minAngle)){
@@ -589,7 +636,15 @@ function action(act,b) {
     if(!travel().poses.length){hint('Define a motion path before exporting a sweep.');return;}
     download(pathCsv(travel(),design),'text/csv;charset=utf-8','-sweep.csv');return;
   }
-  if(act==='save'){save();checkpointDesign();hint('Design checkpoint saved.');return;}
+  if (act==='save') {
+    const saved = save(true);
+    const checkpointSaved = checkpointDesign(true);
+    if (!saved) saveStatus('error', 'Save unavailable', 'Export a copy before closing this tab.');
+    hint(saved && checkpointSaved ? 'Design checkpoint saved.' :
+      saved ? 'Draft saved. Checkpoint is in memory only. Export a copy before closing.' :
+      'Could not save your project in this browser. Export a copy before closing.');
+    return;
+  }
   if(act==='restore-saved'){replaceProject({...checkpoint,model:cloneMechanism(checkpoint.model)});hint('Restored the saved design. Undo returns to the previous edit.');return;}
   if(act==='fit')return drawing.fit();
   if(act==='zoom-in'||act==='zoom-out')return drawing.zoom(act==='zoom-in'?1.25:.8);
@@ -617,6 +672,13 @@ function action(act,b) {
     return;
   }
   if((act==='play'||act==='step')&&sim&&!sim.validity.valid){hint(defaultHint());return;}
+  if(act==='reverse-run' && canReverseFromStop()) {
+    sim.reverseForcedTravel();
+    measured=false;
+    forceReport=null;
+    action('play');
+    return;
+  }
   if(act==='reverse-travel'&&sim && physicsMode==='forced' && sim.validity.valid){
     sim.reverseForcedTravel();measured=false;forceReport=null;render();hint(simulationHint());return;
   }
@@ -690,6 +752,9 @@ document.addEventListener('pointerdown',e=>{if(menu&&!menu.contains(e.target))cl
 document.addEventListener('input',event=>{
   if(event.target.dataset.analysis==='sampleIndex')analysisChange(event.target,true);
 });
+$('#inspector').addEventListener('input',event=>{
+  if (event.target.matches('[data-field=minLength],[data-field=maxLength]')) previewPistonRanges($('#inspector'));
+});
 document.addEventListener('focusin',event=>{
   const field=event.target;
   if(field.matches('input[data-field]:not([type="checkbox"])')) field.dataset.enteredValue=field.value;
@@ -742,8 +807,22 @@ $('#project-file').addEventListener('change',async e=>{
   finally{input.value='';}
 });
 document.addEventListener('keydown',e=>{
-  if(e.key==='Enter' && e.target.matches('input[data-field]') && pistonLengthFields.has(e.target.dataset.field)){
-    e.preventDefault();e.target.blur();return;
+  if (e.defaultPrevented || e.isComposing) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase()==='s' && !e.altKey && !e.target.closest('dialog')) {
+    e.preventDefault();
+    if (e.target.matches('input,select,textarea')) e.target.blur();
+    action('save');
+    return;
+  }
+  if (e.target.matches('input[data-field]:not([type=checkbox]), #project-name') && ['Enter','Escape'].includes(e.key)) {
+    e.preventDefault();
+    if (e.key==='Escape') {
+      e.target.value=e.target.id==='project-name'?name:e.target.dataset.enteredValue??e.target.value;
+      delete e.target.dataset.enteredValue;
+      previewPistonRanges($('#inspector'));
+    }
+    e.target.blur();
+    return;
   }
   if(e.target.closest('input,select,textarea,dialog')||e.altKey)return;
   const key=e.key.toLowerCase(),ctrl=e.ctrlKey||e.metaKey;
@@ -752,7 +831,7 @@ document.addEventListener('keydown',e=>{
     selectMany(Object.entries(collections).flatMap(([type,key])=>design[key].filter(item=>item.kind!=='origin').map(item=>({type,id:item.id}))));
     return;
   }
-  if(ctrl && ['s','o','z','y','0'].includes(key)){e.preventDefault();action(({s:'save',o:'open',z:e.shiftKey?'redo':'undo',y:'redo','0':'fit'})[key]);return;}
+  if(ctrl && ['o','z','y','0'].includes(key)){e.preventDefault();action(({o:'open',z:e.shiftKey?'redo':'undo',y:'redo','0':'fit'})[key]);return;}
   if(ctrl)return;
   if(key==='f5'){e.preventDefault();switchMode('simulation');}
   else if(key==='escape'){cancelTool();}

@@ -36,11 +36,12 @@ circle.drawing-hit { stroke-width: 1; }
   stroke-width: 4px;
   stroke-linecap: round;
   stroke-linejoin: round;
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 500;
   pointer-events: none;
 }
 
-.drawing-label { fill: var(--muted); }
+.drawing-label { fill: var(--ink); }
 .joint-ground { stroke: var(--muted); stroke-width: 1.35; fill: none; stroke-linecap: round; stroke-linejoin: round; }
 .joint-centre { fill: var(--surface); stroke: light-dark(#326dcc, #8ac1ff); stroke-width: 1.9; }
 .joint-core { fill: light-dark(#326dcc, #8ac1ff); }
@@ -109,7 +110,7 @@ circle.drawing-hit { stroke-width: 1; }
 .dimension-line, .dimension-extension { stroke: light-dark(#899bca, #98b1de); stroke-width: 1; pointer-events: none; }
 .dimension-extension { opacity: .55; }
 .dimension-box { fill: var(--surface); stroke: light-dark(#d8dff0, #506380); stroke-width: .8; }
-.dimension-label { fill: light-dark(#5a70a7, #bbd4ff); font-size: 10.5px; font-weight: 550; pointer-events: none; }
+.dimension-label { fill: light-dark(#5a70a7, #bbd4ff); font-size: 11px; font-weight: 550; pointer-events: none; }
 .drawing-dimension:is(:hover, :focus-visible, .selected) .dimension-box, .dimension-preview .dimension-box { fill: light-dark(#e9eefc, #293f61); stroke: light-dark(#9badde, #a3b9df); }
 .dimension-reference .dimension-line, .dimension-preview .dimension-line { stroke-dasharray: 4 3; }
 .constraint-box { fill: light-dark(#f5f1f8, #30263d); stroke: light-dark(#d6cbe0, #736180); stroke-width: 1; }

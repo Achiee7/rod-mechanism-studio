@@ -10,6 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./src/studio.css">
   <link rel="stylesheet" href="./src/canvas.css">
+  <link rel="stylesheet" href="./src/studio-shell.css">
   <script type="module" src="./src/main.js"></script>
 </head>
 <body>
@@ -17,13 +18,24 @@
   <header class="topbar">
     <div class="brand" aria-label="Rod Mechanism Studio">
       <span class="brandmark" data-icon="mechanism" aria-hidden="true"></span>
-      <strong>rod mechanism<span> studio</span></strong>
+      <strong>Rod Mechanism <span>Studio</span></strong>
     </div>
     <div class="project-heading">
       <input id="project-name" aria-label="Project name" value="Untitled mechanism" maxlength="100" autocomplete="off" spellcheck="false">
     </div>
+    <nav class="mode-tabs" aria-label="Workspace mode">
+      <button type="button" class="tab" data-icon="mechanism" data-mode="model" aria-pressed="true">Model</button>
+      <button type="button" class="tab" data-icon="play" data-mode="simulation" aria-pressed="false" title="Open simulation (F5)">Simulation</button>
+      <button type="button" class="tab" data-icon="results" data-mode="analysis" aria-pressed="false">Analysis</button>
+    </nav>
     <div class="header-actions">
-      <span id="save-state" class="save-state" role="status">Saved in this browser</span>
+      <span id="save-state" class="save-state" role="status" data-state="draft">Example project</span>
+      <button type="button" class="find-command" data-icon="search" title="Find a command (Ctrl+K)" aria-label="Find a command" aria-keyshortcuts="Control+k Meta+k"></button>
+      <div class="sub-actions" role="group" aria-label="Project actions">
+        <button type="button" class="icon-button" data-action="undo" data-icon="undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled></button>
+        <button type="button" class="icon-button" data-action="redo" data-icon="redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled></button>
+        <button type="button" class="icon-button" data-action="save" data-icon="save" title="Save project (Ctrl+S)" aria-label="Save project"></button>
+      </div>
       <button type="button" class="icon-button main-menu-button" data-shell="menu" data-icon="menu" aria-label="Main menu" aria-expanded="false" aria-controls="main-menu" title="Main menu"></button>
     </div>
     <nav id="main-menu" class="main-menu" aria-label="Project menu" hidden>
@@ -46,19 +58,6 @@
     </nav>
     <input id="project-file" type="file" accept=".json,application/json" hidden>
   </header>
-
-  <div class="subbar">
-    <nav class="mode-tabs" aria-label="Workspace mode">
-      <button type="button" class="tab" data-mode="model" aria-pressed="true">Model</button>
-      <button type="button" class="tab" data-mode="simulation" aria-pressed="false" title="Open simulation (F5)">Simulation</button>
-      <button type="button" class="tab" data-mode="analysis" aria-pressed="false">Analysis</button>
-    </nav>
-    <div class="sub-actions" aria-label="Project actions">
-      <button type="button" class="icon-button" data-action="undo" data-icon="undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled></button>
-      <button type="button" class="icon-button" data-action="redo" data-icon="redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled></button>
-      <button type="button" class="icon-button" data-action="save" data-icon="save" title="Save project (Ctrl+S)" aria-label="Save project"></button>
-    </div>
-  </div>
 
   <section id="command-ribbon" class="command-ribbon" aria-label="Model tools">
     <button type="button" id="ribbon-reveal" class="ribbon-reveal" data-shell="ribbon" aria-expanded="false" aria-controls="ribbon-body" hidden><span>Model tools</span><i data-icon="down"></i></button>
@@ -89,7 +88,7 @@
           <div class="ribbon-items">
             <button type="button" class="ribbon-tool" data-tool="dimension" data-icon="ruler" title="Dimension geometry (D)">Dimension</button>
           </div>
-          <span class="ribbon-group-label">Dimension</span>
+          <span class="ribbon-group-label">Measure</span>
         </div>
 
         <div class="ribbon-group compact" role="group" aria-label="Constraints" data-show-mode="model">
@@ -116,6 +115,7 @@
         <div class="ribbon-group" role="group" aria-label="Playback" data-show-mode="simulation" hidden>
           <div class="ribbon-items">
             <button type="button" class="ribbon-tool" data-action="play" data-icon="play" title="Run or pause simulation"><span id="play-label">Run</span></button>
+            <button type="button" class="ribbon-tool" data-action="reverse-run" data-icon="reverse" title="Reverse the forced travel direction and continue from this stop" hidden>Reverse &amp; run</button>
             <button type="button" class="ribbon-tool" data-action="step" data-icon="step" title="Advance the simulation one step">Step</button>
             <button type="button" class="ribbon-tool" data-action="reset" data-icon="reset" title="Reset to the saved starting pose">Reset pose</button>
             <label class="speed-control">Speed
@@ -157,12 +157,16 @@
         </div>
         <div class="ribbon-group" role="group" aria-label="Inspect" data-hide-mode="analysis">
           <div class="ribbon-items">
-            <button type="button" class="ribbon-tool" data-panel="structure" data-icon="settings" title="Open the selection inspector">Properties</button>
+            <button type="button" class="ribbon-tool" data-panel="structure" data-icon="properties" title="Open the selection inspector">Properties</button>
             <button type="button" class="ribbon-tool" data-panel="results" data-icon="results" title="Inspect mechanism forces and travel">Force results</button>
-            <button type="button" class="ribbon-tool" data-panel="motion" data-icon="settings" data-show-mode="model" title="Set gravity and solver options">Motion settings</button>
+            <button type="button" class="ribbon-tool" data-panel="motion" data-icon="motion" data-show-mode="model" title="Set gravity and solver options">Motion settings</button>
           </div>
           <span class="ribbon-group-label">Inspect</span>
         </div>
+      </div>
+      <div class="ribbon-navigation" hidden>
+        <button type="button" aria-label="Previous tools" data-icon="left"></button>
+        <button type="button" aria-label="More tools" data-icon="right"></button>
       </div>
       <button type="button" class="icon-button ribbon-pin" data-shell="pin-ribbon" data-icon="pin" aria-label="Unpin ribbon" title="Unpin ribbon" aria-pressed="true"></button>
     </div>
@@ -234,7 +238,7 @@
   </div>
 
   <footer class="statusbar">
-    <span id="status-hint">Select a component to inspect it, or choose a drawing tool.</span>
+    <span id="status-hint" role="status">Select a component to inspect it, or choose a drawing tool.</span>
     <span id="pointer-position" aria-label="Pointer coordinates"></span>
     <span class="status-units" title="Project display units">mm · N · kg</span>
     <span id="model-status">Empty sketch</span>
@@ -250,9 +254,10 @@
     <p>In Simulation, Real physics applies the installed piston force. Forced motion drives through the available stroke and flags overloads. Both modes respect the hard stops. The eye button controls force overlays.</p>
     <p>In Analysis, choose a drive link and angle range. The graph includes angles outside the installed travel for sizing. Only reachable poses move the drawing.</p>
     <dl class="shortcut-list">
-      <div><dt>Select / pan</dt><dd><kbd>V</kbd> <kbd>H</kbd></dd></div>
+      <div><dt>Find a command</dt><dd><kbd>Ctrl+K</kbd></dd></div>
+      <div><dt>Select or pan</dt><dd><kbd>V</kbd> <kbd>H</kbd></dd></div>
       <div><dt>Dimension</dt><dd><kbd>D</kbd></dd></div>
-      <div><dt>Undo / redo</dt><dd><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd></dd></div>
+      <div><dt>Undo or redo</dt><dd><kbd>Ctrl+Z</kbd> <kbd>Ctrl+Y</kbd></dd></div>
       <div><dt>Save project</dt><dd><kbd>Ctrl+S</kbd></dd></div>
       <div><dt>Fit drawing</dt><dd><kbd>Ctrl+0</kbd></dd></div>
       <div><dt>Open simulation</dt><dd><kbd>F5</kbd></dd></div>

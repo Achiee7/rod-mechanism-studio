@@ -13,7 +13,7 @@ export const cloneMechanism = model => structuredClone(model);
 export function createMechanism() {
   return {
     version: 1,
-    joints: [{ id: 0, kind: "origin", name: "Origin", x: 0, y: 0, mass: 0 }],
+    joints: [{ id: 0, kind: "origin", name: "Origin", x: 0, y: 0, mass: 0, showForce: true }],
     elements: [],
     loads: [],
     dimensions: [],
@@ -24,7 +24,11 @@ export function createMechanism() {
 
 export function nextId(items) {
   let id = items.reduce((max, item) => Math.max(max, Number.isSafeInteger(item.id) ? item.id : 0), 0) + 1;
-  while (items.some(item => String(item.id) === String(id))) id++;
+  // Imported IDs can be strings or the largest safe integer. Reuse an
+  // available small ID on overflow and never increment past safe precision.
+  const used = new Set(items.map(item => String(item.id)));
+  if (!Number.isSafeInteger(id)) id = 1;
+  while (used.has(String(id))) id = id === Number.MAX_SAFE_INTEGER ? 1 : id + 1;
   return id;
 }
 
@@ -35,6 +39,8 @@ function fields(list, name, required = false) {
   return list.map((item, index) => {
     if (!item || typeof item !== "object") throw new Error(`Invalid entry in ${name} at row ${index + 1}.`);
     if (typeof item.id !== "string" && !Number.isSafeInteger(item.id)) throw new Error(`Invalid ID in ${name} at row ${index + 1}.`);
+    if (typeof item.id === "string" && !item.id.trim()) throw new Error(`Blank ID in ${name} at row ${index + 1}.`);
+    if (item.name != null && typeof item.name !== "string") throw new Error(`Invalid name in ${name} at row ${index + 1}.`);
     if (ids.has(String(item.id))) throw new Error(`Duplicate ID ${item.id} in ${name}.`);
     ids.add(String(item.id));
     return item;
@@ -43,6 +49,8 @@ function fields(list, name, required = false) {
 
 function numeric(value, fallback, label) {
   if (value == null) return fallback;
+  if (typeof value !== "number" && (typeof value !== "string" || !value.trim()))
+    throw new Error(`${label} must be a finite number.`);
   const result = Number(value);
   if (!Number.isFinite(result)) throw new Error(`${label} must be a finite number.`);
   return result;
