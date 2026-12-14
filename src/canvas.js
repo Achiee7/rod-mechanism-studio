@@ -2,7 +2,8 @@ import { pistonGeometry } from './piston-physics.js';
 
 export { pistonGeometry } from './piston-physics.js';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
+import { createSvgLayer } from './svg-layer.js';
+import { formatNumber } from './format.js';
 const PART_TOOLS = new Set(['rod', 'body', 'actuator', 'gas_spring', 'motor']);
 const JOINT_TOOLS = new Set(['joint', 'pin', 'fixed', 'rotation', 'origin']);
 const CONSTRAINT_GLYPHS = {
@@ -28,27 +29,6 @@ const FORCE_TYPES = {
   assist: ['showAssistForces', 'Manual lift'],
 };
 let drawingId = 0;
-
-function svg(tag, attributes = {}, parent) {
-  const node = document.createElementNS(SVG_NS, tag);
-  for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
-  parent?.append(node);
-  return node;
-}
-
-function line(parent, a, b, attributes) {
-  return svg('line', { x1: a.x, y1: a.y, x2: b.x, y2: b.y, ...attributes }, parent);
-}
-
-function circle(parent, p, r, attributes) {
-  return svg('circle', { cx: p.x, cy: p.y, r, ...attributes }, parent);
-}
-
-function label(parent, p, text, attributes) {
-  const node = svg('text', { x: p.x, y: p.y, ...attributes }, parent);
-  node.textContent = text;
-  return node;
-}
 
 function offset(point, dx, dy) {
   return { x: point.x + dx, y: point.y + dy };
@@ -124,11 +104,8 @@ function partName(kind) {
   return PART_NAMES[kind] ?? kind?.replaceAll('_', ' ') ?? 'Part';
 }
 
-const decimal = new Intl.NumberFormat('nl-NL', { maximumFractionDigits: 1 });
-const meterDecimal = new Intl.NumberFormat('nl-NL', { maximumFractionDigits: 3 });
-
 function shownValue(value, unit) {
-  return (unit === 'm' ? meterDecimal : decimal).format(value) + ' ' + unit;
+  return formatNumber(value, unit === 'm' ? 3 : 1) + ' ' + unit;
 }
 
 export function pistonShortfallLabel(report) {
@@ -199,6 +176,7 @@ function dimensionFromPlacement(a, b, cursor, aligned) {
 }
 
 export function createCanvas(host, handlers = {}) {
+  const { begin, end, svg, line, circle, label, text } = createSvgLayer();
   const id = 'mechanism-drawing-' + (++drawingId);
   const root = svg('svg', {
     class: 'mechanism-drawing',
@@ -229,6 +207,7 @@ export function createCanvas(host, handlers = {}) {
   let size = { width: 0, height: 0 };
   let view = { x: 0, y: 0, scale: 240 };
   let fitted = false;
+  let autoFit = true;
   let draft = {};
   let hover = null;
   let gesture = null;
@@ -238,6 +217,7 @@ export function createCanvas(host, handlers = {}) {
   const annotationLanes = new Map();
   const torqueRings = new Map();
   const labelBoxes = [];
+  const names = [];
   const pistonStatuses = [];
   const invalidPistons = new Set();
 
@@ -273,7 +253,7 @@ export function createCanvas(host, handlers = {}) {
       'aria-label': title,
       'aria-pressed': isSelected,
     }, geometry);
-    svg('title', {}, node).textContent = title;
+    text(svg('title', {}, node), title);
     return node;
   }
 
@@ -302,7 +282,7 @@ export function createCanvas(host, handlers = {}) {
       circle(local, { x: 0, y: 0 }, joint.kind === 'rotation' ? 6.5 : 5, { class: 'joint-centre' });
       circle(local, { x: 0, y: 0 }, 1.65, { class: 'joint-core' });
     }
-    if (state.showIds) label(g, offset(s, 11, -10), joint.name || joint.id, { class: 'drawing-label' });
+    if (state.showIds) names.push({parent:g, anchor:s, name:joint.name || joint.id, joint:true});
   }
 
   function addPistonStatus(parent, anchor, text, description) {
@@ -360,7 +340,7 @@ export function createCanvas(host, handlers = {}) {
       const high = fraction < 0.5 ? 'var(--warn)' : 'var(--danger)';
       const blend = fraction < 0.5 ? 2 * fraction : 2 * fraction - 1;
       body.style.fill = `color-mix(in srgb, ${high} ${100 * blend}%, ${low})`;
-      svg('title', {}, body).textContent = `Demand in rated direction: ${Math.round(100 * ratio)}% of available piston force`;
+      text(svg('title', {}, body), `Demand in rated direction: ${Math.round(100 * ratio)}% of available piston force`);
     }
     const shortfall = pistonShortfallLabel(report);
     if (shortfall) {
@@ -407,12 +387,7 @@ export function createCanvas(host, handlers = {}) {
     const q = screen(b);
     const g = group('element', element, 'element-' + element.kind);
     drawPart(element, g, p, q, distance(a, b));
-    if (state.showIds) {
-      const name = element.name || element.id;
-      const textPoint = offset(midpoint(p, q), 0, -12);
-      reserveLabel(textPoint, name, true);
-      label(g, textPoint, name, { class: 'drawing-label', 'text-anchor': 'middle' });
-    }
+    if (state.showIds) names.push({parent:g, anchor:midpoint(p,q), name:element.name || element.id});
   }
 
   function arrow(parent, a, b, className) {
@@ -440,28 +415,73 @@ export function createCanvas(host, handlers = {}) {
     return lane * 14 * sign;
   }
 
-  function reserveLabel(p, text, centered = false) {
-    const width = String(text).length * 6.2 + 6;
-    labelBoxes.push({ x: p.x - (centered ? width / 2 : 0), y: p.y, width });
+  // Lay out dimensions and force readings before optional part names.
+  // Boxes are tracked in screen pixels with y at the text baseline.
+  function available(p, width) {
+    return p.x >= 4 && p.x + width <= size.width - 4 && p.y >= 16 && p.y <= size.height - 5 &&
+      !labelBoxes.some(box => p.x < box.x + box.width && p.x + width > box.x &&
+        p.y + 3 > box.y - (box.height ?? 17) && p.y - 18 < box.y);
+  }
+
+  function drawNames() {
+    for (let i=names.length-1;i>=0;i--) {
+      const {parent,anchor,name,joint}=names[i];
+      const width = String(name).length * 6.4 + 5;
+      const candidates = joint
+        ? [[11,-10],[-width-11,-10],[11,17],[-width-11,17],[11,-27],[-width-11,-27]]
+        : [[-width/2,-13],[-width/2,20],[-width/2,-30],[-width/2,37]];
+      for (const [dx,dy] of candidates) {
+        const p=offset(anchor,dx,dy);
+        if (!available(p,width)) continue;
+        labelBoxes.push({...p,width});
+        label(parent,p,name,{class:'drawing-label'});
+        break;
+      }
+    }
   }
 
   function placeAnnotation(anchor, width) {
-    const candidates = [
-      [7, -8], [-width - 7, -8], [7, 9], [-width - 7, 9],
-      [7, -24], [-width - 7, -24], [7, 25], [-width - 7, 25],
-      [7, -40], [-width - 7, -40], [7, 41], [-width - 7, 41],
-      [7, -56], [-width - 7, -56], [7, 57], [-width - 7, 57],
-    ];
-    const inside = ({ x, y }) => x >= 4 && x + width <= size.width - 4 && y >= 16 && y <= size.height - 4;
-    const overlaps = ({ x, y }) => labelBoxes.some((box) => x < box.x + box.width && x + width > box.x && y > box.y - 14 && y - 14 < box.y);
-    const points = candidates.map(([dx, dy]) => offset(anchor, dx, dy));
-    const p = points.find((candidate) => inside(candidate) && !overlaps(candidate)) ?? points.find(inside) ?? points[0];
-    labelBoxes.push({ ...p, width });
-    return p;
+    let point;
+    for (const dy of [-8,10,-26,28,-44,46,-62,64,-80,82]) {
+      for (const dx of [7,-width-7,-width/2]) {
+        const p = offset(anchor,dx,dy);
+        // Keep long readings by the arrow, even at the edge of a narrow pane.
+        if (anchor.x >= -8 && anchor.x <= size.width + 8)
+          p.x = Math.max(5, Math.min(p.x, size.width - 5 - width));
+        if (available(p,width)) {
+          labelBoxes.push({...p,width});
+          return p;
+        }
+        if (!point && p.x>=4 && p.x+width<=size.width-4 && p.y>=16 && p.y<=size.height-5) point=p;
+      }
+    }
+    // The usual three positions may all be taken on short phone canvases.
+    // Probe the nearest free space along the row before allowing an overlap.
+    if (point && width <= size.width - 10) {
+      const left = Math.max(5, Math.min(anchor.x-width/2, size.width-5-width));
+      for (const dy of [-8,10,-26,28,-44,46,-62,64,-80,82]) {
+        for (let shift = 0; shift <= 120; shift += 20) {
+          for (const dx of [shift,-shift]) {
+            const p = { x:Math.min(size.width-5-width, Math.max(5, left+dx)), y:anchor.y+dy };
+            if (available(p,width)) {
+              labelBoxes.push({...p,width});
+              return p;
+            }
+          }
+        }
+      }
+    }
+    point ??= offset(anchor,7,-8);
+    labelBoxes.push({...point,width});
+    return point;
   }
 
   function annotationLabel(parent, anchor, text, className) {
-    const p = placeAnnotation(anchor, Math.max(20, text.length * 6.2 + 6));
+    const width = Math.max(20, text.length * 6.3 + 5);
+    const p = placeAnnotation(anchor, width);
+    const edge = {x:Math.max(p.x,Math.min(p.x+width,anchor.x)),y:p.y-5};
+    if (Math.hypot(anchor.x-edge.x,anchor.y-edge.y)>33)
+      line(parent,anchor,edge,{class:'force-leader'});
     return label(parent, p, text, { class: className });
   }
 
@@ -505,7 +525,7 @@ export function createCanvas(host, handlers = {}) {
     const a = point(dim.a);
     const b = point(dim.b);
     if (!a || !b) return;
-    const shift = gesture?.dimension === dim.id && gesture.dimensionOffset != null ? gesture.dimensionOffset : dim.offset;
+    const shift = dim.id != null && gesture?.dimension === dim.id && gesture.dimensionOffset != null ? gesture.dimensionOffset : dim.offset;
     const [start, end] = dimensionPoints(a, b, dim.kind, shift ?? 0.12).map(screen);
     const middle = midpoint(start, end);
     const g = dim.id == null ? svg('g', { class: 'drawing-dimension dimension-preview' }, parent) : group('dimension', dim, dim.driving === false ? 'dimension-reference' : '');
@@ -530,6 +550,7 @@ export function createCanvas(host, handlers = {}) {
     const b = point(element?.b ?? constraint.b);
     if (!a) return;
     const p = offset(screen(b ? midpoint(a, b) : a), 0, 17);
+    labelBoxes.push({ x:p.x-11, y:p.y+9, width:22, height:20 });
     const g = group('constraint', constraint);
     svg('rect', { x: p.x - 10, y: p.y - 9, width: 20, height: 18, rx: 4, class: 'constraint-box' }, g);
     label(g, p, CONSTRAINT_GLYPHS[constraint.kind] ?? 'C', { class: 'constraint-label', 'text-anchor': 'middle', 'dominant-baseline': 'middle' });
@@ -554,32 +575,39 @@ export function createCanvas(host, handlers = {}) {
     drawSection();
   }
 
+  let excursion;
   function drawTraces() {
     if (state.showTraces !== false) {
       const paths = state.traces instanceof Map ? state.traces.values() : Object.values(state.traces ?? {});
       for (const trace of paths) drawTrace(trace, 'joint-trace');
     }
+    if (!state.excursionPoses) excursion = null;
     if (state.showExcursion === false) return;
     const featured = elements.get(state.selection?.type === 'element' ? state.selection.id : null);
     const piston = isPiston(featured) ? featured : null;
     const highlighted = state.excursionJoint ?? (piston?.barrelEnd === 'b' ? piston.a : piston?.b);
     const className = (id) => 'excursion-path' + (String(id) === String(highlighted) ? ' excursion-featured' : '');
     if (state.excursionPoses) {
-      const pistons = [...elements.values()].filter(isPiston);
-      const at = (positions, id) => positions instanceof Map ? positions.get(id) : positions?.[id];
-      const connected = state.excursionPoses.map((pose) => {
-        if (!pose.feasible || !pose.positions) return null;
-        const usable = pistons.every((element) => {
-          const a = at(pose.positions, element.a);
-          const b = at(pose.positions, element.b);
-          return a && b && pistonGeometry(element, distance(a, b)).valid;
+      // A sweep is replaced when the design or bounds change. Reuse its
+      // reachable segments as the cursor moves through the same sweep.
+      if (excursion?.poses !== state.excursionPoses) {
+        const pistons = [...elements.values()].filter(isPiston);
+        const at = (positions, id) => positions instanceof Map ? positions.get(id) : positions?.[id];
+        const connected = state.excursionPoses.map(({feasible, positions}) => {
+          if (!feasible || !positions) return null;
+          return pistons.every(element => {
+            const a = at(positions, element.a), b = at(positions, element.b);
+            return a && b && pistonGeometry(element, distance(a, b)).valid;
+          }) ? positions : null;
         });
-        return usable ? pose.positions : null;
-      });
-      for (const joint of joints.values()) {
-        if (joint.kind === 'origin' || joint.kind === 'fixed' || joint.kind === 'rotation') continue;
-        drawTrace(connected.map((positions) => at(positions, joint.id)), className(joint.id));
+        const paths = new Map();
+        for (const joint of joints.values()) {
+          if (['origin','fixed','rotation'].includes(joint.kind)) continue;
+          paths.set(joint.id, connected.map(positions => at(positions, joint.id)));
+        }
+        excursion = {poses:state.excursionPoses, paths};
       }
+      for (const [id, trace] of excursion.paths) drawTrace(trace, className(id));
     } else {
       const paths = state.excursionPaths instanceof Map ? state.excursionPaths : Object.entries(state.excursionPaths ?? {});
       for (const [id, trace] of paths) drawTrace(trace, className(id));
@@ -597,7 +625,7 @@ export function createCanvas(host, handlers = {}) {
     line(g, a, b, { class: 'moment-arm' });
     const theta = angle(b, a);
     svg('path', { d: 'M0 7H7V0', transform: 'translate(' + b.x + ' ' + b.y + ') rotate(' + (theta * 180 / Math.PI - 90) + ')', class: 'moment-corner' }, g);
-    label(g, offset(midpoint(a, b), 7, -5), shownValue(distance(arm.pivot, arm.foot) * 1000, 'mm'), { class: 'moment-label' });
+    annotationLabel(g, midpoint(a, b), shownValue(distance(arm.pivot, arm.foot) * 1000, 'mm'), 'moment-label');
   }
 
   function drawTorque(force, pivot) {
@@ -626,6 +654,7 @@ export function createCanvas(host, handlers = {}) {
         if (net) arrows.push({ joint: joint.id, fx: net.x, fy: net.y, kind: 'resultant' });
       }
     }
+    if (size.height < 330) arrows.sort((a,b)=>Number(b.kind==='assist')-Number(a.kind==='assist'));
     const hasTorque = new Set();
     for (const force of arrows) {
       const kind = force.kind ?? force.category ?? 'reaction';
@@ -657,7 +686,7 @@ export function createCanvas(host, handlers = {}) {
       if (lane) line(group, pointOnScreen, a, { class: 'force-leader' });
       arrow(group, a, b, 'result-force');
       const handle = force.handleName ?? (force.joint != null ? joints.get(force.joint)?.name || 'joint ' + force.joint : null);
-      const text = kind === 'assist' ? assistArrowLabel(force, handle) : (force.label ?? title) + ' ' + shownValue(magnitude, 'N');
+      const text = kind === 'assist' ? assistArrowLabel(force, size.width < 540 ? null : handle) : (force.label ?? title) + ' ' + shownValue(magnitude, 'N');
       annotationLabel(group, b, text, 'result-force-label');
     }
     if (state.showMotorTorques) {
@@ -669,7 +698,10 @@ export function createCanvas(host, handlers = {}) {
     }
   }
 
+  let lastGrid;
   function updateGrid() {
+    if (lastGrid?.view === view && lastGrid.grid === state.grid && lastGrid.step === gridSize()) return;
+    lastGrid = { view, grid: state.grid, step: gridSize() };
     let minor = view.scale * gridSize();
     while (minor > 70) minor /= 2;
     while (minor < 15) minor *= 2;
@@ -728,11 +760,13 @@ export function createCanvas(host, handlers = {}) {
     renderedSelection = new Set((state.selectionItems ?? (state.selection ? [state.selection] : [])).map(selectionKey));
     root.setAttribute('class', 'mechanism-drawing tool-' + activeTool() + (gesture?.pan ? ' is-panning' : '') + (gesture?.joint != null ? ' is-dragging' : ''));
     updateGrid();
-    geometry.replaceChildren();
-    annotations.replaceChildren();
+    begin(geometry, annotations);
     annotationLanes.clear();
     torqueRings.clear();
     labelBoxes.length = 0;
+    names.length = 0;
+    labelBoxes.push({x:size.width-170, y:size.height, width:170, height:50});
+    labelBoxes.push({x:0, y:size.height, width:40, height:50});
     pistonStatuses.length = 0;
     invalidPistons.clear();
     drawTraces();
@@ -745,17 +779,21 @@ export function createCanvas(host, handlers = {}) {
     if (state.showConstraints !== false) for (const constraint of state.model.constraints ?? []) {
       if (constraint.visible !== false) drawConstraint(constraint);
     }
-    if (state.showIds) for (const joint of joints.values()) {
-      const p = point(joint.id);
-      if (p) reserveLabel(offset(screen(p), 11, -10), joint.name || joint.id);
+    for (const joint of joints.values()) {
+      const pointOnModel = point(joint.id);
+      if (!pointOnModel) continue;
+      const p = screen(pointOnModel);
+      labelBoxes.push({x:p.x-9,y:p.y+9,width:18,height:18});
     }
     drawPistonStatuses();
     if (showPointLoads()) for (const load of state.model.loads ?? []) drawLoad(load);
     for (const joint of joints.values()) drawJoint(joint);
     drawForces();
     drawMomentArm();
+    drawNames();
+    end();
     drawPreview();
-    if (shouldRestore) {
+    if (shouldRestore && !previous.isConnected) {
       const replacement = Array.from(geometry.children).find((node) => node.dataset.type === oldType && node.dataset.id === oldId);
       (replacement ?? root).focus({ preventScroll: true });
     }
@@ -770,7 +808,8 @@ export function createCanvas(host, handlers = {}) {
     return { x: left + width / 2, y: top + height / 2, width, height };
   }
 
-  function setView(next) {
+  function setView(next, fitToDrawing = false) {
+    autoFit = fitToDrawing;
     view = {
       x: Number.isFinite(next.x) ? next.x : view.x,
       y: Number.isFinite(next.y) ? next.y : view.y,
@@ -789,7 +828,7 @@ export function createCanvas(host, handlers = {}) {
     const bounds = viewport();
     const points = Array.from(joints.keys(), point).filter(Boolean);
     if (!points.length) {
-      setView({ x: bounds.x, y: bounds.y, scale: 240 });
+      setView({ x: bounds.x, y: bounds.y, scale: 240 }, true);
       return;
     }
     let minX = Infinity;
@@ -816,9 +855,11 @@ export function createCanvas(host, handlers = {}) {
         }
       }
     }
-    const pad = Math.min(90, 0.15 * Math.min(bounds.width, bounds.height));
-    const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, (bounds.width - 2 * pad) / Math.max(0.4, maxX - minX), (bounds.height - 2 * pad) / Math.max(0.4, maxY - minY)));
-    setView({ x: bounds.x - (minX + maxX) / 2 * scale, y: bounds.y + (minY + maxY) / 2 * scale, scale });
+    const side = Math.min(95, 0.125 * bounds.width);
+    const top = Math.min(90, (state.showForces ? .17 : .12) * bounds.height);
+    const bottom = Math.min(108, (state.showForces ? .24 : .2) * bounds.height);
+    const scale = Math.max(MIN_SCALE, Math.min(MAX_SCALE, (bounds.width - 2 * side) / Math.max(0.4, maxX - minX), (bounds.height - top - bottom) / Math.max(0.4, maxY - minY)));
+    setView({ x: bounds.x - (minX + maxX) / 2 * scale, y: bounds.y + (top - bottom) / 2 + (minY + maxY) / 2 * scale, scale }, true);
   }
 
   function zoom(factor, center = viewport()) {
@@ -833,7 +874,7 @@ export function createCanvas(host, handlers = {}) {
     if (size.width === next.width && size.height === next.height) return;
     const prior = viewport();
     size = next;
-    if (!fitted) fit();
+    if (!fitted || autoFit) fit();
     else {
       const current = viewport();
       setView(offsetView(current.x - prior.x, current.y - prior.y));
@@ -1054,6 +1095,10 @@ export function createCanvas(host, handlers = {}) {
     keyboardPoint = null;
     const p = eventPosition(event);
     handlers.onPointer?.(world(p));
+    if (!gesture && (activeTool() === 'select' || activeTool() === 'pan')) {
+      if (overlay.firstChild) overlay.replaceChildren();
+      return;
+    }
     if (gesture?.pan) {
       const { view: initial, start } = gesture;
       setView({ ...initial, x: initial.x + p.x - start.x, y: initial.y + p.y - start.y });
@@ -1158,6 +1203,7 @@ export function createCanvas(host, handlers = {}) {
       keyboardPoint = null;
       constraintPair = null;
       paint();
+      event.preventDefault();
       handlers.onCancel?.();
       return;
     }
@@ -1210,6 +1256,7 @@ export function createCanvas(host, handlers = {}) {
 
   function pointerLeave() {
     if (!gesture) {
+      handlers.onPointer?.(null);
       hover = null;
       drawPreview();
     }
@@ -1235,9 +1282,12 @@ export function createCanvas(host, handlers = {}) {
       } else if (previousSelection?.type !== state.selection?.type || previousSelection?.id !== state.selection?.id) {
         constraintPair = null;
       }
+      const previousSize = size;
       resize();
-      if (!fitted) fit();
-      else paint();
+      if (previousSize === size) {
+        if (!fitted) fit();
+        else paint();
+      }
     },
     fit,
     zoom,

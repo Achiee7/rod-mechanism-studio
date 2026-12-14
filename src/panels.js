@@ -1,5 +1,6 @@
 import { balanceForce, assistForce, distance, isPiston, sketchDriven } from './mechanics.js';
 import { pathChart } from './path-chart.js';
+import { formatNumber as fmt } from './format.js';
 import { pistonGeometry, pistonLengthRanges, roundPistonLength } from './piston-physics.js';
 
 export const collections = {joint:'joints', element:'elements', load:'loads', dimension:'dimensions', constraint:'constraints'};
@@ -20,7 +21,6 @@ function h(tag, text, className) {
   if (className) e.className = className;
   return e;
 }
-const fmt = (n, digits=1) => Number.isFinite(n) ? n.toLocaleString('nl-NL', {maximumFractionDigits:digits}) : '—';
 const metric = (n,u,digits=1) => fmt(n,digits) + ' ' + u;
 const millimeters = value => metric(value * 1000,'mm',2);
 const signed = value => Number.isFinite(value) ? (value > 0 ? '+' : '') + metric(value,'N') : 'Unavailable';
@@ -92,48 +92,112 @@ function pistonLengthFields(part, mountingLength, editable) {
   const min = makeField('Compressed (mm)','minLength');
   const max = makeField('Extended (mm)','maxLength');
   if (!editable) return [min.group,max.group];
-  const refresh = () => {
-    const compressed = roundPistonLength(min.input.valueAsNumber / 1000);
-    const extended = roundPistonLength(max.input.valueAsNumber / 1000);
-    const ranges = pistonLengthRanges(compressed,extended,mountingLength);
-    const update = (help,range,otherLength,otherName) => {
-      const validOpposite = otherLength >= 0.001;
-      const rangeText = validOpposite && range && pistonRangeText(range);
-      const message = !validOpposite ? 'Enter at least 1 mm for the ' + otherName + ' length.'
-        : rangeText ? 'Fits this mount · ' + rangeText
-          : 'No 0.01 mm increment fits. Change the ' + otherName + ' length or the mounting points.';
-      if (help.textContent !== message) help.textContent = message;
-      help.dataset.fit = String(Boolean(rangeText));
-    };
-    update(min.help,ranges.compressed,extended,'extended');
-    update(max.help,ranges.extended,compressed,'compressed');
-  };
-  min.input.addEventListener('input',refresh);
-  max.input.addEventListener('input',refresh);
-  refresh();
+  min.input.dataset.mount = mountingLength;
+  refreshPistonRanges(min.input,max.input,min.help,max.help);
   return [min.group,max.group];
 }
+function refreshPistonRanges(min, max, minHint, maxHint) {
+  const compressed = roundPistonLength(min.valueAsNumber / 1000);
+  const extended = roundPistonLength(max.valueAsNumber / 1000);
+  const ranges = pistonLengthRanges(compressed,extended,Number(min.dataset.mount));
+  function update(help,range,otherLength,otherName) {
+    const validOpposite = otherLength >= 0.001;
+    const rangeText = validOpposite && range && pistonRangeText(range);
+    const message = !validOpposite ? 'Enter at least 1 mm for the ' + otherName + ' length.'
+      : rangeText ? 'Fits this mount · ' + rangeText
+        : 'No 0.01 mm increment fits. Change the ' + otherName + ' length or the mounting points.';
+    if (help.textContent !== message) help.textContent = message;
+    help.dataset.fit = String(Boolean(rangeText));
+  }
+  update(minHint,ranges.compressed,extended,'extended');
+  update(maxHint,ranges.extended,compressed,'compressed');
+}
+
+export function previewPistonRanges(host) {
+  const min=host.querySelector('[data-field=minLength][data-mount]');
+  if (!min) return;
+  refreshPistonRanges(min,host.querySelector('[data-field=maxLength]'),
+    host.querySelector('#piston-length-range-minLength'), host.querySelector('#piston-length-range-maxLength'));
+}
+
+// A change event can run between pointer-down and click or while Tab is
+// finding the next control. Keep the existing form and its focus in place.
+export function refreshInspector(host, blocks) {
+  function sync(parent,children) {
+    let i=0;
+    for (const next of children) {
+      const current=parent.childNodes[i++];
+      if (!current) { parent.append(next); continue; }
+      if (current.nodeName!==next.nodeName) { current.replaceWith(next); continue; }
+      if (next.nodeType===Node.TEXT_NODE) {
+        if (current.data!==next.data) current.data=next.data;
+        continue;
+      }
+      if (current.dataset.field!==next.dataset.field || current.dataset.action!==next.dataset.action) {
+        current.replaceWith(next);
+        continue;
+      }
+      for (const name of current.getAttributeNames()) {
+        if (name!=='open' && name!=='data-entered-value' && !next.hasAttribute(name)) current.removeAttribute(name);
+      }
+      for (const attr of next.attributes) {
+        if (attr.name!=='open' && current.getAttribute(attr.name)!==attr.value) current.setAttribute(attr.name,attr.value);
+      }
+      if (current.childNodes.length || next.childNodes.length) sync(current,Array.from(next.childNodes));
+      if (next.matches('input,select')) {
+        if (current.value!==next.value) current.value=next.value;
+        if (current.checked!==next.checked) current.checked=next.checked;
+      }
+    }
+    while(parent.childNodes.length>i) parent.lastChild.remove();
+  }
+  sync(host,blocks);
+}
+
 const treeGroups = [
   ['Components','element'],['Joints','joint'],['Forces','load'],['Dimensions','dimension'],['Constraints','constraint']
 ];
 export function renderTree(host, model, pick, selections = []) {
-  const old = new Map([...host.querySelectorAll('details')].map(d=>[d.dataset.type,d.open]));
-  const fragment=document.createDocumentFragment();
-  for(const [heading,type] of treeGroups) {
+  const selected=new Set([pick,...selections].filter(Boolean).map(s=>s.type+':'+s.id));
+  for (const [heading,type] of treeGroups) {
     const list=model[collections[type]];
-    const group=h('details',null,'rm-tree-group'); group.dataset.type=type;
-    group.open=old.get(type) ?? ['joint','element','load'].includes(type);
-    const summary=h('summary'); summary.append(h('span',heading),h('small',String(list.length))); group.append(summary);
-    for(const item of list) {
-      const b=h('button',null,'rm-tree-item'); b.type='button'; b.dataset.pick=type; b.dataset.id=item.id;
-      b.setAttribute('aria-pressed', String([pick,...selections].some(selected => selected?.type === type && String(selected.id) === String(item.id))));
-      const icon=h('span',null,'rm-symbol '+item.kind); icon.setAttribute('aria-hidden','true');
-      b.title=label(item); b.append(icon,h('span',label(item))); group.append(b);
+    let group=host.querySelector('details[data-type="'+type+'"]');
+    if (!group) {
+      group=h('details',null,'rm-tree-group');
+      group.dataset.type=type;
+      group.open=['joint','element','load'].includes(type);
+      const summary=h('summary');
+      summary.append(h('span',heading),h('small'));
+      group.append(summary);
+      host.append(group);
     }
-    if(!list.length) group.append(h('span','None','rm-empty'));
-    fragment.append(group);
+    const count=group.firstElementChild.lastElementChild;
+    if (count.textContent!==String(list.length)) count.textContent=list.length;
+    const rows=[...group.querySelectorAll('button')];
+    const sameItems=rows.length===list.length && rows.every((b,i)=>b.dataset.id===String(list[i].id));
+    if (!sameItems) {
+      while (group.lastElementChild!==group.firstElementChild) group.lastElementChild.remove();
+    }
+    if (!list.length && group.childElementCount===1) group.append(h('span','None','rm-empty'));
+    list.forEach((item,i)=>{
+      const b=sameItems?rows[i]:h('button',null,'rm-tree-item');
+      if (!sameItems) {
+        b.type='button';
+        b.dataset.pick=type;
+        b.dataset.id=item.id;
+        const icon=h('span');
+        icon.setAttribute('aria-hidden','true');
+        b.append(icon,h('span'));
+        group.append(b);
+      }
+      const pressed=String(selected.has(type+':'+item.id));
+      if (b.getAttribute('aria-pressed')!==pressed) b.setAttribute('aria-pressed',pressed);
+      const symbol='rm-symbol '+item.kind;
+      if (b.firstElementChild.className!==symbol) b.firstElementChild.className=symbol;
+      const title=label(item);
+      if (b.title!==title) b.title=b.lastElementChild.textContent=title;
+    });
   }
-  host.replaceChildren(fragment);
 }
 function handEffort(value) {
   return Number.isFinite(value) ? metric(Math.abs(value),'N') + (value < 0 ? ' down' : value > 0 ? ' up' : '') : 'Unavailable';
@@ -143,73 +207,96 @@ function magnitude(value) {
   return Number.isFinite(value) ? metric(Math.abs(value),'N') : 'Unavailable';
 }
 
-function effortRow(up, down, neutral, effort) {
-  const state = Math.abs(effort) < 0.05 ? 'balanced' : effort < 0 ? 'down' : 'up';
-  const line = row(state === 'balanced' ? neutral : state === 'down' ? down : up,magnitude(state === 'balanced' ? 0 : effort));
-  line.classList.add('rm-balance-effort');
-  line.dataset.effort = state;
-  return line;
-}
-
-function axialBalance(part, load) {
-  if (!part || !load) return null;
-  const axial = h('div',null,'rm-axial-balance');
-  const command = load.commandMode === 'pull' ? 'pull' : 'push';
-  const opposite = command === 'push' ? 'pull' : 'push';
-  axial.append(h('h4','Piston axis · ' + label(part)));
-  const {commandDemandWithoutPiston:demand,commandContribution:provided,commandShortfall:shortfall} = load;
-  if (![demand,provided,shortfall].every(Number.isFinite)) {
-    axial.append(h('p',load.reason || 'Axial demand is unavailable at this pose.','rm-note'));
-    return axial;
+// The same readouts change many times per second while dragging the pose
+// slider. Keep rows in place and only change readings that actually moved.
+function balanceRows(host) {
+  let index=0;
+  function text(element,value) {
+    if (element.textContent!==value) element.textContent=value;
   }
-  axial.append(
-    row(demand < -0.05 ? 'Load assists commanded ' + command : 'Demand without this piston',magnitude(demand) + (demand >= 0.05 ? ' ' + command : '')),
-    row(provided < -0.05 ? 'Piston opposes with' : 'Piston supplies',magnitude(provided) + (Math.abs(provided) >= 0.05 ? ' ' + (provided < 0 ? opposite : command) : '')),
-    effortRow('Extra ' + command + ' needed','','No extra ' + command + ' needed',shortfall),
-  );
-  return axial;
-}
-
-function forceBalanceSection({model,part,report,load}) {
-  if (!part && !report) return null;
-  const point = report?.handleId != null && lookup(model,{type:'joint',id:report.handleId});
-  const handle = point ? label(point) : report?.handleName;
-  const result = section(handle ? 'Force balance at ' + handle : 'Force balance');
-  result.classList.add('rm-force-balance');
-  result.dataset.forceBalance = '';
-  const source = ({
-    'measured-rated':'Uses the piston force from the latest simulation step.',
-    'configured-in-forced-pose':'Uses the installed piston force at the forced pose.',
-    'configured-at-pose':'Uses the installed piston force at the displayed pose.',
-    mixed:'Uses measured piston forces where available and installed force estimates elsewhere.',
-  })[report?.forceBasis];
-  if (Number.isFinite(report?.downwardExternalLoad)) {
-    const total=row('Total downward load',magnitude(report.downwardExternalLoad));
-    total.title='Weight of the moving assembly plus downward point loads, before piston forces.';
-    result.append(total);
-  }
-  if (report?.status === 'available') {
-    result.append(
-      row('Load at handle before pistons',handEffort(-report.equivalentExternal)),
-      row('Piston contribution at handle',handEffort(report.pistonContribution)),
-    );
-    if (report.stopSupported) {
-      result.append(row('Extra force to hold at the stop',magnitude(0)));
-      if (report.stopLocked) result.append(h('p','The installed stroke limits block motion in both directions.','rm-note'));
-      else result.append(effortRow('Upward lift to leave the stop','Downward force to leave the stop','No force needed to leave the stop',report.extra));
-    } else {
-      result.append(effortRow('Extra upward lift needed','Downward restraint needed','Balanced at the handle',report.extra));
+  function next(tag,style='') {
+    let line=host.children[index++];
+    if (line?.localName!==tag || line.className!==style) {
+      const replacement=h(tag,null,style);
+      if (line) line.replaceWith(replacement);
+      else host.append(replacement);
+      line=replacement;
     }
-  } else {
-    result.append(h('p',report?.reason || 'Vertical effort at a handle could not be estimated for this pose.','rm-note'));
+    return line;
   }
-  if (source && part) result.append(h('p',source,'rm-note rm-balance-source'));
-  const axial = axialBalance(part,load);
-  if (axial) result.append(axial);
+  function reading(title,value,effort) {
+    const line=next('div',effort?'rm-readout rm-balance-effort':'rm-readout');
+    if (!line.firstChild) line.append(h('span'),h('strong'));
+    if (effort && line.dataset.effort!==effort) line.dataset.effort=effort;
+    text(line.firstChild,title);
+    text(line.lastChild,value);
+    return line;
+  }
+  function effort(up,down,neutral,amount) {
+    const state=Math.abs(amount)<0.05?'balanced':amount<0?'down':'up';
+    reading(state==='balanced'?neutral:state==='down'?down:up,magnitude(state==='balanced'?0:amount),state);
+  }
+  return {
+    next, reading, effort,
+    heading:(title,tag='h3')=>text(next(tag),title),
+    note:(message,style='rm-note')=>text(next('p',style),message),
+    finish() { while (host.childElementCount>index) host.lastElementChild.remove(); },
+  };
+}
+
+function axialBalance(host,part,load) {
+  const block=balanceRows(host);
+  const command=load.commandMode==='pull'?'pull':'push';
+  const opposite=command==='push'?'pull':'push';
+  block.heading('Piston axis · '+label(part),'h4');
+  const {commandDemandWithoutPiston:demand,commandContribution:provided,commandShortfall:shortfall}=load;
+  if (![demand,provided,shortfall].every(Number.isFinite)) {
+    block.note(load.reason || 'Axial demand is unavailable at this pose.');
+  } else {
+    block.reading(demand < -0.05?'Load assists commanded '+command:'Demand without this piston',
+      magnitude(demand)+(demand>=0.05?' '+command:''));
+    block.reading(provided < -0.05?'Piston opposes with':'Piston supplies',
+      magnitude(provided)+(Math.abs(provided)>=0.05?' '+(provided<0?opposite:command):''));
+    block.effort('Extra '+command+' needed','','No extra '+command+' needed',shortfall);
+  }
+  block.finish();
+}
+
+const balanceSources={
+  'measured-rated':'Uses the piston force from the latest simulation step.',
+  'configured-in-forced-pose':'Uses the installed piston force at the forced pose.',
+  'configured-at-pose':'Uses the installed piston force at the displayed pose.',
+  mixed:'Uses measured piston forces where available and installed force estimates elsewhere.',
+};
+function forceBalanceSection({model,part,report,load},current) {
+  if (!part && !report) return null;
+  const point=report?.handleId!=null && lookup(model,{type:'joint',id:report.handleId});
+  const handle=point?label(point):report?.handleName;
+  const result=current??h('section',null,'rm-section rm-force-balance');
+  if (!current) result.dataset.forceBalance='';
+  const block=balanceRows(result);
+  block.heading(handle?'Force balance at '+handle:'Force balance');
+  const source=balanceSources[report?.forceBasis];
+  if (Number.isFinite(report?.downwardExternalLoad)) {
+    const total=block.reading('Total downward load',magnitude(report.downwardExternalLoad));
+    if (!total.title) total.title='Weight of the moving assembly plus downward point loads, before piston forces.';
+  } else result.children[1]?.removeAttribute('title');
+  if (report?.status==='available') {
+    block.reading('Load at handle before pistons',handEffort(-report.equivalentExternal));
+    block.reading('Piston contribution at handle',handEffort(report.pistonContribution));
+    if (report.stopSupported) {
+      block.reading('Extra force to hold at the stop',magnitude(0));
+      if (report.stopLocked) block.note('The installed stroke limits block motion in both directions.');
+      else block.effort('Upward lift to leave the stop','Downward force to leave the stop','No force needed to leave the stop',report.extra);
+    } else block.effort('Extra upward lift needed','Downward restraint needed','Balanced at the handle',report.extra);
+  } else block.note(report?.reason || 'Vertical effort at a handle could not be estimated for this pose.');
+  if (source && part) block.note(source,'rm-note rm-balance-source');
+  if (part && load) axialBalance(block.next('div','rm-axial-balance'),part,load);
+  block.finish();
   return result;
 }
 
-function balanceSectionFor({model,design=model,pick,page,simulation,path,forces,pistonLoads=forces?.pistons,balancePistonId,analysis={}}) {
+function balanceSectionFor({model,design=model,pick,page,simulation,path,forces,pistonLoads=forces?.pistons,balancePistonId,analysis={}},current) {
   let part;
   if (page === 'results') {
     const piston = chartState(design,path,analysis).piston;
@@ -222,13 +309,12 @@ function balanceSectionFor({model,design=model,pick,page,simulation,path,forces,
     if (item && isPiston(item)) part = item;
   } else return null;
   if (!part && page==='properties') return null;
-  return forceBalanceSection({model,part,report:forces?.handleBalance,load:part && pistonLoads?.[part.id]});
+  return forceBalanceSection({model,part,report:forces?.handleBalance,load:part && pistonLoads?.[part.id]},current);
 }
 
 export function updateForceBalance(host, inputs) {
   const current = host.querySelector('[data-force-balance]');
-  const updated = current && balanceSectionFor(inputs);
-  if (updated) current.replaceWith(updated);
+  if (current && !balanceSectionFor(inputs,current)) current.remove();
 }
 
 export function updateSimulationReadouts(host, inputs) {
@@ -541,12 +627,15 @@ function chartReadout(state) {
   return 'Selected quantity unavailable at this angle.';
 }
 
+const chartCursors = new WeakMap();
 function renderChart(host, state, sampleInput) {
-  host.replaceChildren(pathChart(state.poses,state,index => {
+  const {figure, updateCursor} = pathChart(state.poses,state,index => {
     sampleInput.value = index;
     sampleInput.dispatchEvent(new Event('input',{bubbles:true}));
     sampleInput.dispatchEvent(new Event('change',{bubbles:true}));
-  }));
+  });
+  chartCursors.set(host,updateCursor);
+  host.replaceChildren(figure);
 }
 
 export function updateAnalysisCursor(host, inputs) {
@@ -565,7 +654,7 @@ export function updateAnalysisCursor(host, inputs) {
   host.querySelector('[data-action="clear-analysis-pose"]').disabled = state.previewIndex == null;
   host.querySelector('[data-analysis-preview-status]').textContent = previewText(state);
   host.querySelector('[data-analysis-chart-readout]').textContent = chartReadout(state);
-  renderChart(chartHost,state,sampleInput);
+  chartCursors.get(chartHost)?.(state);
   updateForceBalance(host,inputs);
 }
 
@@ -712,7 +801,7 @@ export function inspectorContent({model,design=model,pick,selections=[],page,sim
   if(page==='results') {
     const state = chartState(design,path,analysis);
     const sample = state.poses[state.previewIndex];
-    blocks.push(pathControls(design,path,analysis));
+    if (!analysis.keepControls) blocks.push(pathControls(design,path,analysis));
     if (balance) blocks.push(balance);
     if (state.piston) {
       const part = lookup(model,{type:'element',id:state.piston.id}) ?? state.piston;

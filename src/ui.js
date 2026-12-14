@@ -1,7 +1,14 @@
+import { setupCommands, setupRibbon } from './studio-commands.js';
+
 const namespace = 'http://www.w3.org/2000/svg';
 
 const icons = {
-  mechanism: '<path d="M4 18 12 5l8 13M4 18h16"/><circle cx="4" cy="18" r="2" fill="#28664f"/><circle cx="12" cy="5" r="2" fill="#28664f"/><circle cx="20" cy="18" r="2" fill="#28664f"/>',
+  mechanism: '<path d="M4 18 12 5l8 13M4 18h16"/><circle cx="4" cy="18" r="2" fill="var(--surface)"/><circle cx="12" cy="5" r="2" fill="var(--surface)"/><circle cx="20" cy="18" r="2" fill="var(--surface)"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.8"/><path d="m16 16 5 5"/>',
+  properties: '<rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h4"/>',
+  motion: '<path d="M2 12h5l3-9 4 18 3-9h5"/>',
+  left: '<path d="m15 6-6 6 6 6"/>',
+  right: '<path d="m9 6 6 6-6 6"/>',
   menu: '<path d="M4 5h16M4 12h16M4 19h16"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
   new: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6v6h6M9 14h6m-3-3v6"/>',
@@ -90,8 +97,13 @@ export function setupStudio() {
   const help = byId('help-dialog');
   let pinned = loadRibbonPreference();
   let docked = false;
+  const compact = matchMedia('(max-width: 760px)');
+  try { docked = localStorage.getItem('rod-mechanism-studio.dock') === 'true'; } catch { /* Session only */ }
 
   studio.querySelectorAll('[data-icon]').forEach(element => setIcon(element, element.dataset.icon));
+
+  setupCommands(studio);
+  setupRibbon(ribbon.querySelector('.ribbon-scroll'));
 
   function setExpanded(button, content, visible) {
     button.setAttribute('aria-expanded', String(visible));
@@ -116,6 +128,7 @@ export function setupStudio() {
   function setPanel(title) {
     inspector.hidden = !title;
     if (title) byId('inspector-title').textContent = title;
+    if (title && compact.matches && !tree.hidden) setTree(false);
     workspace.classList.toggle('inspector-docked', Boolean(title && docked));
   }
 
@@ -147,12 +160,19 @@ export function setupStudio() {
 
   function setPlaying(playing) {
     byId('play-label').textContent = playing ? 'Pause' : 'Run';
-    setIcon(playButton, playing ? 'pause' : 'play');
+    const icon = playing ? 'pause' : 'play';
+    if (playButton.dataset.icon !== icon) {
+      setIcon(playButton, icon);
+      playButton.dataset.icon = icon;
+    }
   }
 
-  function setStatus(hint, model) {
-    if (hint != null) byId('status-hint').textContent = hint;
-    if (model != null) byId('model-status').textContent = model;
+  function updateDock() {
+    workspace.classList.toggle('inspector-docked', docked && !inspector.hidden);
+    dockButton.setAttribute('aria-pressed', String(docked));
+    dockButton.setAttribute('aria-label', docked ? 'Float panel' : 'Dock panel');
+    dockButton.title = docked ? 'Float panel' : 'Dock panel';
+    setIcon(dockButton, docked ? 'pin-off' : 'pin');
   }
 
   function setZoom(percent) {
@@ -191,11 +211,8 @@ export function setupStudio() {
         break;
       case 'dock-panel':
         docked = !docked;
-        workspace.classList.toggle('inspector-docked', docked);
-        dockButton.setAttribute('aria-pressed', String(docked));
-        dockButton.setAttribute('aria-label', docked ? 'Float panel' : 'Dock panel');
-        dockButton.title = docked ? 'Float panel' : 'Dock panel';
-        setIcon(dockButton, docked ? 'pin-off' : 'pin');
+        updateDock();
+        try { localStorage.setItem('rod-mechanism-studio.dock',String(docked)); } catch { /* Session only */ }
         break;
       case 'close-panel':
         setPanel(null);
@@ -211,7 +228,7 @@ export function setupStudio() {
     }
   });
 
-  document.addEventListener('pointerdown', event => {
+  function closeMenus(event) {
     if (!menu.hidden && !menu.contains(event.target) && !menuButton.contains(event.target)) {
       setExpanded(menuButton, menu, false);
     }
@@ -219,7 +236,9 @@ export function setupStudio() {
       setExpanded(visibilityButton, visibilityOptions, false);
     }
     if (!pinned && !ribbonBody.hidden && !ribbon.contains(event.target)) setRibbon();
-  }, true);
+  }
+  document.addEventListener('pointerdown', closeMenus, true);
+  document.addEventListener('focusin', closeMenus, true);
 
   document.addEventListener('keydown', event => {
     if (help.open) {
@@ -248,8 +267,11 @@ export function setupStudio() {
   }, true);
 
   help.addEventListener('close', () => menuButton.focus());
+  setTree(!compact.matches);
+  compact.addEventListener('change', () => setTree(!compact.matches));
+  updateDock();
   setRibbon();
   setTool('select');
 
-  return { setMode, setPanel, setPlaying, setStatus, setTool, setTree, setZoom };
+  return { setMode, setPanel, setPlaying, setTool, setZoom };
 }
